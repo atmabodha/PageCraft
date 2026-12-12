@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">PageCraft</string>
+    <string name="home_subtitle">Document Scanner &amp; PDF Studio</string>
+    <string name="home_empty_title">Craft Crisp Multi-Page PDFs</string>
+    <string name="home_empty_body">Snap paper documents with your camera or import photos, reorder and auto-enhance every sheet, then export directly to Drive, WhatsApp, or Email.</string>
+    <string name="action_scan_pages">Scan Pages</string>
+    <string name="action_import_photos">From Gallery</string>
+    <string name="action_export_pdf">Export PDF</string>
+    <string name="action_auto_adjust">Auto-Adjust</string>
+    <string name="action_auto_adjust_all">Auto-Adjust All</string>
+    <string name="action_add_page">Add Page</string>
+    <string name="action_insert_page">Insert Page</string>
+    <string name="action_reorder">Reorder</string>
+    <string name="action_done">Done</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_rotate">Rotate</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_apply_all">Apply to All</string>
+    <string name="action_compare">Hold to Compare</string>
+    <string name="camera_permission_title">Camera Access Needed</string>
+    <string name="camera_permission_body">PageCraft needs your camera to scan paper pages cleanly. You can also import existing photos from your device anytime.</string>
+    <string name="camera_grant_permission">Allow Camera</string>
+    <string name="export_sheet_title">Export &amp; Share PDF</string>
+    <string name="export_save_cloud">Save to Cloud / Files</string>
+    <string name="export_save_cloud_sub">Google Drive, OneDrive, or Device</string>
+    <string name="export_google_drive">Google Drive</string>
+    <string name="export_whatsapp">WhatsApp</string>
+    <string name="export_email">Email</string>
+    <string name="export_more_apps">More Apps</string>
+    <string name="export_open_pdf">Preview PDF</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "PageCraft",
+  "description": "Scan paper documents with your camera, reorder and enhance pages with smart filters and auto-adjust, and export or share crisp multi-page PDFs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
