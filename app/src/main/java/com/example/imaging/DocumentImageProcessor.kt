@@ -262,13 +262,14 @@ object DocumentImageProcessor {
 
     /**
      * Automatically detects the 4 corners of a paper document against its surrounding background
-     * using border-background color modeling, edge-density projection, and corner-extremum analysis.
+     * using multi-channel Sobel NMS edges, 2-cluster border segmentation, gradient-barrier flood
+     * fill, convex-hull edge-extension reduction, edge snapping, and oriented Hough line fitting.
      */
     suspend fun detectDocumentQuad(
         imagePath: String,
         rotationDegrees: Int = 0
     ): AutoCropDetectionResult = withContext(Dispatchers.Default) {
-        val decoded = decodeSampledBitmap(imagePath, 260)
+        val decoded = decodeSampledBitmap(imagePath, 340)
             ?: return@withContext AutoCropDetectionResult(PageCropQuad.FULL, bordersDetected = false)
 
         val sample = if (rotationDegrees % 360 != 0) {
@@ -277,219 +278,16 @@ object DocumentImageProcessor {
             decoded
         }
 
-        val w = sample.width
-        val h = sample.height
-        if (w < 24 || h < 24) {
+        try {
+            DocumentBoundaryDetector.detectFromBitmap(sample)
+        } finally {
             sample.recycle()
-            return@withContext AutoCropDetectionResult(PageCropQuad.FULL, bordersDetected = false)
-        }
-
-        val pixels = IntArray(w * h)
-        sample.getPixels(pixels, 0, w, 0, 0, w, h)
-        sample.recycle()
-
-        // 1. Sample outer border ring (3% frame border) to model the surrounding desk/table color
-        val borderMarginX = max(2, (w * 0.03f).roundToInt())
-        val borderMarginY = max(2, (h * 0.03f).roundToInt())
-        val borderR = ArrayList<Int>(w * 4)
-        val borderG = ArrayList<Int>(w * 4)
-        val borderB = ArrayList<Int>(w * 4)
-        val borderLuma = ArrayList<Int>(w * 4)
-
-        for (y in 0 until h) {
-            val isTopOrBottom = y < borderMarginY || y >= h - borderMarginY
-            val row = y * w
-            for (x in 0 until w) {
-                if (isTopOrBottom || x < borderMarginX || x >= w - borderMarginX) {
-                    val c = pixels[row + x]
-                    val r = (c shr 16) and 0xFF
-                    val g = (c shr 8) and 0xFF
-                    val b = c and 0xFF
-                    borderR.add(r)
-                    borderG.add(g)
-                    borderB.add(b)
-                    borderLuma.add((299 * r + 587 * g + 114 * b) / 1000)
-                }
-            }
-        }
-
-        borderR.sort()
-        borderG.sort()
-        borderB.sort()
-        borderLuma.sort()
-        val mid = borderR.size / 2
-        val bgR = borderR[mid]
-        val bgG = borderG[mid]
-        val bgB = borderB[mid]
-        val bgLuma = borderLuma[mid]
-
-        // Compute foreground distance from background for every pixel
-        val distMap = IntArray(w * h)
-        val distHist = IntArray(256)
-        var centerDistAccum = 0L
-        var centerCount = 0
-        val cx0 = (w * 0.25f).roundToInt()
-        val cx1 = (w * 0.75f).roundToInt()
-        val cy0 = (h * 0.25f).roundToInt()
-        val cy1 = (h * 0.75f).roundToInt()
-
-        for (y in 0 until h) {
-            val row = y * w
-            for (x in 0 until w) {
-                val c = pixels[row + x]
-                val r = (c shr 16) and 0xFF
-                val g = (c shr 8) and 0xFF
-                val b = c and 0xFF
-                val luma = (299 * r + 587 * g + 114 * b) / 1000
-                // Color + brightness difference from desk border (paper usually stands out sharply)
-                val colorDist = (abs(r - bgR) + abs(g - bgG) + abs(b - bgB)) / 3
-                val lumaBoost = if (luma > bgLuma + 14) ((luma - bgLuma) * 0.55f).roundToInt() else 0
-                val score = (colorDist + lumaBoost).coerceIn(0, 255)
-                distMap[row + x] = score
-                distHist[score]++
-                if (x in cx0..cx1 && y in cy0..cy1) {
-                    centerDistAccum += score
-                    centerCount++
-                }
-            }
-        }
-
-        val avgCenterDist = if (centerCount > 0) centerDistAccum.toFloat() / centerCount else 0f
-        if (avgCenterDist < 22f) {
-            // Center has almost identical color/tone as the outer edges -> already fills frame
-            return@withContext AutoCropDetectionResult(PageCropQuad.FULL, bordersDetected = false)
-        }
-
-        // Dynamic threshold separating desk background from paper sheet
-        val threshold = (avgCenterDist * 0.48f).roundToInt().coerceIn(24, 96)
-        val rawMask = BooleanArray(w * h) { distMap[it] >= threshold }
-
-        // 2. Denoise via 3x3 majority filter to eliminate specks on desks
-        val mask = BooleanArray(w * h)
-        for (y in 1 until h - 1) {
-            val row = y * w
-            for (x in 1 until w - 1) {
-                var hits = 0
-                for (dy in -1..1) {
-                    val nr = (y + dy) * w
-                    for (dx in -1..1) {
-                        if (rawMask[nr + x + dx]) hits++
-                    }
-                }
-                mask[row + x] = hits >= 5
-            }
-        }
-
-        // 3. Scan inward from all 4 sides using density profiles to find clean document bounding box
-        val rowCounts = IntArray(h)
-        val colCounts = IntArray(w)
-        var fgTotal = 0
-        for (y in 0 until h) {
-            val row = y * w
-            for (x in 0 until w) {
-                if (mask[row + x]) {
-                    rowCounts[y]++
-                    colCounts[x]++
-                    fgTotal++
-                }
-            }
-        }
-
-        val fgRatio = fgTotal.toFloat() / (w * h).toFloat()
-        if (fgRatio < 0.16f || fgRatio > 0.94f) {
-            return@withContext AutoCropDetectionResult(PageCropQuad.FULL, bordersDetected = false)
-        }
-
-        val minRowHits = (w * 0.18f).roundToInt()
-        val minColHits = (h * 0.18f).roundToInt()
-
-        var topY = 0
-        while (topY < h / 2 && rowCounts[topY] < minRowHits) topY++
-        var bottomY = h - 1
-        while (bottomY > h / 2 && rowCounts[bottomY] < minRowHits) bottomY--
-        var leftX = 0
-        while (leftX < w / 2 && colCounts[leftX] < minColHits) leftX++
-        var rightX = w - 1
-        while (rightX > w / 2 && colCounts[rightX] < minColHits) rightX--
-
-        if (rightX - leftX < w * 0.35f || bottomY - topY < h * 0.35f) {
-            return@withContext AutoCropDetectionResult(PageCropQuad.FULL, bordersDetected = false)
-        }
-
-        // 4. Find 4 perspective corner candidates inside the validated document region
-        var tlSum = Int.MAX_VALUE
-        var tlX = leftX
-        var tlY = topY
-
-        var trDiff = Int.MIN_VALUE
-        var trX = rightX
-        var trY = topY
-
-        var brSum = Int.MIN_VALUE
-        var brX = rightX
-        var brY = bottomY
-
-        var blDiff = Int.MAX_VALUE
-        var blX = leftX
-        var blY = bottomY
-
-        for (y in topY..bottomY) {
-            val row = y * w
-            for (x in leftX..rightX) {
-                if (!mask[row + x]) continue
-                val sum = x + y
-                val diff = x - y
-                if (sum < tlSum) {
-                    tlSum = sum
-                    tlX = x
-                    tlY = y
-                }
-                if (diff > trDiff) {
-                    trDiff = diff
-                    trX = x
-                    trY = y
-                }
-                if (sum > brSum) {
-                    brSum = sum
-                    brX = x
-                    brY = y
-                }
-                if (diff < blDiff) {
-                    blDiff = diff
-                    blX = x
-                    blY = y
-                }
-            }
-        }
-
-        // Blend extreme corners gently with bounding box so rounded paper shadows never over-pinch
-        val blend = 0.65f
-        fun mix(a: Int, b: Int, maxVal: Int): Float =
-            ((a * blend + b * (1f - blend)) / maxVal.toFloat()).coerceIn(0f, 1f)
-
-        val candidate = PageCropQuad(
-            topLeftX = mix(tlX, leftX, w),
-            topLeftY = mix(tlY, topY, h),
-            topRightX = mix(trX, rightX, w),
-            topRightY = mix(trY, topY, h),
-            bottomRightX = mix(brX, rightX, w),
-            bottomRightY = mix(brY, bottomY, h),
-            bottomLeftX = mix(blX, leftX, w),
-            bottomLeftY = mix(blY, bottomY, h)
-        )
-
-        val quadArea = computeQuadArea(candidate)
-        val valid = quadArea in 0.22f..0.94f && !candidate.isFullFrame(epsilon = 0.025f)
-        if (!valid) {
-            AutoCropDetectionResult(PageCropQuad.FULL, bordersDetected = false)
-        } else {
-            AutoCropDetectionResult(candidate, bordersDetected = true)
         }
     }
 
     /**
-     * Analyzes the image luminance histogram inside the cropped document area to derive optimal
-     * contrast, brightness, saturation, and sharpness for a clean, white-paper PDF look.
+     * Analyzes the cropped document area to produce natural, shadow-free Auto-Adjust settings
+     * backed by local illumination flat-fielding and adaptive document tone mapping.
      */
     suspend fun computeAutoAdjust(
         imagePath: String,
@@ -519,82 +317,15 @@ object DocumentImageProcessor {
             oriented
         }
 
-        val width = sample.width
-        val height = sample.height
-        val pixels = IntArray(width * height)
-        sample.getPixels(pixels, 0, width, 0, 0, width, height)
-        sample.recycle()
-
-        val histogram = IntArray(256)
-        var totalSamples = 0
-        var colorSpreadAccum = 0L
-
-        var idx = 0
-        while (idx < pixels.size) {
-            val c = pixels[idx]
-            val r = (c shr 16) and 0xFF
-            val g = (c shr 8) and 0xFF
-            val b = c and 0xFF
-            val luma = ((299 * r + 587 * g + 114 * b) / 1000).coerceIn(0, 255)
-            histogram[luma]++
-            colorSpreadAccum += max(r, max(g, b)) - min(r, min(g, b))
-            totalSamples++
-            idx += 2
-        }
-
-        if (totalSamples == 0) {
-            return@withContext PageFilterConfig(
-                preset = FilterPreset.AUTO_ENHANCE,
-                brightness = 14f,
-                contrast = 1.38f,
-                saturation = 0.90f,
-                sharpness = 0.55f,
-                rotationDegrees = currentRotation,
-                isAutoAdjusted = true,
+        try {
+            DocumentEnhancementEngine.analyzeAutoAdjustConfig(
+                sample = sample,
+                currentRotation = currentRotation,
                 cropQuad = cropQuad
             )
+        } finally {
+            sample.recycle()
         }
-
-        val lowTarget = (totalSamples * 0.03f).toInt()
-        val highTarget = (totalSamples * 0.92f).toInt()
-
-        var cumulative = 0
-        var darkPoint = 25
-        var brightPoint = 225
-        for (i in 0..255) {
-            cumulative += histogram[i]
-            if (cumulative >= lowTarget) {
-                darkPoint = i
-                break
-            }
-        }
-        cumulative = 0
-        for (i in 0..255) {
-            cumulative += histogram[i]
-            if (cumulative >= highTarget) {
-                brightPoint = i
-                break
-            }
-        }
-
-        val dynamicRange = (brightPoint - darkPoint).coerceAtLeast(50)
-        val rawContrast = (232f / dynamicRange.toFloat()).coerceIn(1.18f, 1.82f)
-        val midpoint = (darkPoint + brightPoint) / 2f
-        val desiredBrightness = ((148f - midpoint) * 0.42f + 12f).coerceIn(-12f, 42f)
-
-        val avgChroma = colorSpreadAccum.toFloat() / totalSamples.toFloat()
-        val idealSaturation = if (avgChroma < 18f) 0.15f else 0.96f
-
-        PageFilterConfig(
-            preset = FilterPreset.AUTO_ENHANCE,
-            brightness = desiredBrightness,
-            contrast = rawContrast,
-            saturation = idealSaturation,
-            sharpness = 0.55f,
-            rotationDegrees = currentRotation,
-            isAutoAdjusted = true,
-            cropQuad = cropQuad
-        )
     }
 
     fun applyFilterPipeline(
@@ -617,29 +348,53 @@ object DocumentImageProcessor {
             rotated
         }
 
-        val width = cropped.width
-        val height = cropped.height
-        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-
-        val colorMatrix = buildColorMatrix(config)
-        paint.colorFilter = ColorMatrixColorFilter(colorMatrix)
-        canvas.drawBitmap(cropped, 0f, 0f, paint)
-
-        if (cropped !== source) cropped.recycle()
-
-        val needsPixelPass = config.sharpness > 0.05f || config.preset == FilterPreset.BLACK_WHITE
-        val filtered = if (!needsPixelPass) {
-            output
-        } else {
-            applySharpenAndInkPass(
-                bitmap = output,
-                sharpness = config.sharpness,
-                blackWhiteBoost = config.preset == FilterPreset.BLACK_WHITE
-            ).also { if (it !== output) output.recycle() }
+        // 1. Local illumination flat-fielding + adaptive document tone curve for document presets
+        val usesDocumentEnhancer = when (config.preset) {
+            FilterPreset.AUTO_ENHANCE,
+            FilterPreset.MAGIC_COLOR,
+            FilterPreset.GRAYSCALE,
+            FilterPreset.BLACK_WHITE -> true
+            else -> false
         }
 
+        val baseBitmap = if (usesDocumentEnhancer) {
+            DocumentEnhancementEngine.enhanceDocumentBitmap(cropped, config.preset).also {
+                if (cropped !== source) cropped.recycle()
+            }
+        } else {
+            cropped
+        }
+
+        // 2. Apply manual brightness / contrast / saturation / warm-paper tweaks on top
+        val needsColorMatrix = abs(config.brightness) > 0.5f ||
+            abs(config.contrast - 1.0f) > 0.01f ||
+            abs(config.saturation - 1.0f) > 0.01f ||
+            config.preset == FilterPreset.WARM_PAPER
+
+        val colorAdjusted = if (needsColorMatrix) {
+            val out = Bitmap.createBitmap(baseBitmap.width, baseBitmap.height, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            paint.colorFilter = ColorMatrixColorFilter(buildColorMatrix(config))
+            canvas.drawBitmap(baseBitmap, 0f, 0f, paint)
+            if (baseBitmap !== source) baseBitmap.recycle()
+            out
+        } else if (baseBitmap === source) {
+            source.copy(Bitmap.Config.ARGB_8888, true)
+        } else {
+            baseBitmap
+        }
+
+        // 3. Noise-gated unsharp mask for razor-crisp ink edges without paper grain amplification
+        val filtered = if (config.sharpness > 0.05f) {
+            DocumentEnhancementEngine.applyUnsharpMask(colorAdjusted, config.sharpness).also {
+                if (it !== colorAdjusted) colorAdjusted.recycle()
+            }
+        } else {
+            colorAdjusted
+        }
+
+        // 4. Render signatures, stamps, highlights, pen strokes, and blackout redactions
         if (applyAnnotations && !config.annotations.isEmpty) {
             renderAnnotationsOnBitmap(filtered, config.annotations)
         }
@@ -815,19 +570,6 @@ object DocumentImageProcessor {
         return out
     }
 
-    private fun computeQuadArea(q: PageCropQuad): Float {
-        // Shoelace formula for quadrilateral area in normalized [0..1]x[0..1] space
-        val sum1 = q.topLeftX * q.topRightY +
-            q.topRightX * q.bottomRightY +
-            q.bottomRightX * q.bottomLeftY +
-            q.bottomLeftX * q.topLeftY
-        val sum2 = q.topLeftY * q.topRightX +
-            q.topRightY * q.bottomRightX +
-            q.bottomRightY * q.bottomLeftX +
-            q.bottomLeftY * q.topLeftX
-        return abs(sum1 - sum2) * 0.5f
-    }
-
     private fun buildColorMatrix(config: PageFilterConfig): ColorMatrix {
         val combined = ColorMatrix()
 
@@ -849,97 +591,18 @@ object DocumentImageProcessor {
         )
         combined.postConcat(bcMatrix)
 
-        when (config.preset) {
-            FilterPreset.WARM_PAPER -> {
-                val warmMatrix = ColorMatrix(
-                    floatArrayOf(
-                        1.04f, 0f, 0f, 0f, 4f,
-                        0f, 1.01f, 0f, 0f, 2f,
-                        0f, 0f, 0.92f, 0f, -4f,
-                        0f, 0f, 0f, 1f, 0f
-                    )
+        if (config.preset == FilterPreset.WARM_PAPER) {
+            val warmMatrix = ColorMatrix(
+                floatArrayOf(
+                    1.04f, 0f, 0f, 0f, 4f,
+                    0f, 1.01f, 0f, 0f, 2f,
+                    0f, 0f, 0.92f, 0f, -4f,
+                    0f, 0f, 0f, 1f, 0f
                 )
-                combined.postConcat(warmMatrix)
-            }
-            FilterPreset.AUTO_ENHANCE -> {
-                val cleanPaperMatrix = ColorMatrix(
-                    floatArrayOf(
-                        1.00f, 0f, 0f, 0f, 2f,
-                        0f, 1.01f, 0f, 0f, 3f,
-                        0f, 0f, 1.04f, 0f, 5f,
-                        0f, 0f, 0f, 1f, 0f
-                    )
-                )
-                combined.postConcat(cleanPaperMatrix)
-            }
-            else -> Unit
+            )
+            combined.postConcat(warmMatrix)
         }
         return combined
-    }
-
-    private fun applySharpenAndInkPass(
-        bitmap: Bitmap,
-        sharpness: Float,
-        blackWhiteBoost: Boolean
-    ): Bitmap {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w < 3 || h < 3) return bitmap
-
-        val src = IntArray(w * h)
-        val dst = IntArray(w * h)
-        bitmap.getPixels(src, 0, w, 0, 0, w, h)
-
-        val amount = sharpness.coerceIn(0f, 1f) * 0.65f
-
-        for (y in 0 until h) {
-            val rowOffset = y * w
-            val upOffset = max(0, y - 1) * w
-            val downOffset = min(h - 1, y + 1) * w
-            for (x in 0 until w) {
-                val idx = rowOffset + x
-                val c = src[idx]
-                var r = (c shr 16) and 0xFF
-                var g = (c shr 8) and 0xFF
-                var b = c and 0xFF
-
-                if (amount > 0.02f && x in 1 until (w - 1) && y in 1 until (h - 1)) {
-                    val left = src[idx - 1]
-                    val right = src[idx + 1]
-                    val up = src[upOffset + x]
-                    val down = src[downOffset + x]
-
-                    val avgR = (((left shr 16) and 0xFF) + ((right shr 16) and 0xFF) +
-                        ((up shr 16) and 0xFF) + ((down shr 16) and 0xFF)) shr 2
-                    val avgG = (((left shr 8) and 0xFF) + ((right shr 8) and 0xFF) +
-                        ((up shr 8) and 0xFF) + ((down shr 8) and 0xFF)) shr 2
-                    val avgB = ((left and 0xFF) + (right and 0xFF) +
-                        (up and 0xFF) + (down and 0xFF)) shr 2
-
-                    r = (r + ((r - avgR) * amount)).roundToInt().coerceIn(0, 255)
-                    g = (g + ((g - avgG) * amount)).roundToInt().coerceIn(0, 255)
-                    b = (b + ((b - avgB) * amount)).roundToInt().coerceIn(0, 255)
-                }
-
-                if (blackWhiteBoost) {
-                    val luma = (299 * r + 587 * g + 114 * b) / 1000
-                    val crisp = when {
-                        luma > 188 -> 255
-                        luma < 72 -> 18
-                        else -> (((luma - 72) * 237) / 116 + 18).coerceIn(0, 255)
-                    }
-                    r = crisp
-                    g = crisp
-                    b = crisp
-                }
-
-                dst[idx] = Color.argb(255, r, g, b)
-            }
-        }
-
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(dst, 0, w, 0, 0, w, h)
-        return out
     }
 
     private fun rotateBitmap(source: Bitmap, degrees: Int): Bitmap {

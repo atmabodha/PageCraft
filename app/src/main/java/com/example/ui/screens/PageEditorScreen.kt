@@ -148,8 +148,8 @@ fun PageEditorScreen(
             sharpness = 0f,
             rotationDegrees = draftConfig.rotationDegrees,
             isAutoAdjusted = false,
-            cropQuad = draftConfig.cropQuad,
-            annotations = draftConfig.annotations
+            cropQuad = PageCropQuad.FULL,
+            annotations = PageAnnotations.EMPTY
         )
     } else {
         draftConfig
@@ -330,7 +330,7 @@ fun PageEditorScreen(
                             filterConfig = displayedConfig,
                             contentDescription = "Edited page preview",
                             maxDimension = 1080,
-                            applyCrop = true,
+                            applyCrop = !compareOriginal,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
                                 .fillMaxSize()
@@ -372,33 +372,68 @@ fun PageEditorScreen(
                         }
                     }
                 } else if (selectedTab == 1 || selectedTab == 2) {
-                    Surface(
-                        onClick = { compareOriginal = !compareOriginal },
-                        color = if (compareOriginal) MaterialTheme.colorScheme.secondary
-                        else Color.Black.copy(alpha = 0.65f),
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    Row(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(12.dp)
-                            .testTag("editor_compare_toggle")
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        if (!draftConfig.cropQuad.isFullFrame() && !compareOriginal) {
+                            Surface(
+                                onClick = {
+                                    draftConfig = draftConfig.copy(cropQuad = PageCropQuad.FULL)
+                                    cropStatusHint = "Restored full uncropped photo."
+                                },
+                                color = Color.Black.copy(alpha = 0.68f),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                                modifier = Modifier.testTag("editor_reset_crop_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Fullscreen,
+                                        contentDescription = "Reset crop to full photo",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Reset Crop",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            onClick = { compareOriginal = !compareOriginal },
+                            color = if (compareOriginal) MaterialTheme.colorScheme.secondary
+                            else Color.Black.copy(alpha = 0.65f),
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier.testTag("editor_compare_toggle")
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Compare,
-                                contentDescription = "Toggle original comparison",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (compareOriginal) "Original" else "Compare",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Compare,
+                                    contentDescription = "Toggle full original photo comparison",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (compareOriginal) "Original Photo" else "Compare",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
                 }
@@ -480,10 +515,14 @@ fun PageEditorScreen(
                                         isProcessing = true
                                         compareOriginal = false
                                         val effectiveQuad = if (draftConfig.cropQuad.isFullFrame()) {
-                                            DocumentImageProcessor.detectDocumentQuad(
+                                            val detection = DocumentImageProcessor.detectDocumentQuad(
                                                 imagePath = page.imagePath,
                                                 rotationDegrees = draftConfig.rotationDegrees
-                                            ).quad
+                                            )
+                                            if (detection.bordersDetected) {
+                                                cropStatusHint = "Auto-cropped & balanced lighting — drag corners if needed."
+                                            }
+                                            detection.quad
                                         } else {
                                             draftConfig.cropQuad
                                         }
@@ -493,6 +532,9 @@ fun PageEditorScreen(
                                             cropQuad = effectiveQuad
                                         ).copy(annotations = draftConfig.annotations)
                                         draftConfig = auto
+                                        if (selectedTab == 0) {
+                                            previewCroppedResult = true
+                                        }
                                         isProcessing = false
                                     }
                                 },
@@ -555,19 +597,8 @@ fun PageEditorScreen(
                                                     draftConfig = draftConfig.copy(cropQuad = detection.quad)
                                                     cropStatusHint = "Document borders detected — drag corners to fine-tune."
                                                 } else {
-                                                    draftConfig = draftConfig.copy(
-                                                        cropQuad = PageCropQuad(
-                                                            topLeftX = 0.04f,
-                                                            topLeftY = 0.04f,
-                                                            topRightX = 0.96f,
-                                                            topRightY = 0.04f,
-                                                            bottomRightX = 0.96f,
-                                                            bottomRightY = 0.96f,
-                                                            bottomLeftX = 0.04f,
-                                                            bottomLeftY = 0.96f
-                                                        )
-                                                    )
-                                                    cropStatusHint = "Page fills the frame — applied light margin trim; drag any handle to refine."
+                                                    draftConfig = draftConfig.copy(cropQuad = PageCropQuad.FULL)
+                                                    cropStatusHint = "Page fills the frame — showing full photo. Drag corners to crop manually."
                                                 }
                                                 isProcessing = false
                                             }

@@ -20,44 +20,44 @@ enum class FilterPreset(
         defaultSharpness = 0.0f
     ),
     AUTO_ENHANCE(
-        label = "Auto Pro",
-        shortBadge = "AUTO",
-        defaultBrightness = 14f,
-        defaultContrast = 1.38f,
-        defaultSaturation = 0.90f,
-        defaultSharpness = 0.55f
+        label = "Crisp PDF",
+        shortBadge = "PDF",
+        defaultBrightness = 0f,
+        defaultContrast = 1.04f,
+        defaultSaturation = 1.0f,
+        defaultSharpness = 0.65f
     ),
     MAGIC_COLOR(
         label = "Magic Color",
         shortBadge = "MAGIC",
-        defaultBrightness = 16f,
-        defaultContrast = 1.32f,
-        defaultSaturation = 1.25f,
-        defaultSharpness = 0.45f
+        defaultBrightness = 0f,
+        defaultContrast = 1.06f,
+        defaultSaturation = 1.10f,
+        defaultSharpness = 0.65f
     ),
     GRAYSCALE(
         label = "Grayscale",
         shortBadge = "GRAY",
-        defaultBrightness = 8f,
-        defaultContrast = 1.25f,
+        defaultBrightness = 0f,
+        defaultContrast = 1.04f,
         defaultSaturation = 0.0f,
-        defaultSharpness = 0.35f
+        defaultSharpness = 0.55f
     ),
     BLACK_WHITE(
         label = "B&W Ink",
         shortBadge = "B&W",
-        defaultBrightness = 22f,
-        defaultContrast = 1.95f,
+        defaultBrightness = 0f,
+        defaultContrast = 1.06f,
         defaultSaturation = 0.0f,
-        defaultSharpness = 0.65f
+        defaultSharpness = 0.72f
     ),
     WARM_PAPER(
         label = "Warm Paper",
         shortBadge = "WARM",
-        defaultBrightness = 6f,
-        defaultContrast = 1.15f,
-        defaultSaturation = 0.80f,
-        defaultSharpness = 0.20f
+        defaultBrightness = 4f,
+        defaultContrast = 1.12f,
+        defaultSaturation = 0.85f,
+        defaultSharpness = 0.25f
     );
 
     companion object {
